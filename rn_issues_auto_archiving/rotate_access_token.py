@@ -5,6 +5,8 @@ import httpx
 from shared.env import Env
 from utils.env import get_env, must_get_env
 
+PART_OF_SHOW_TOKEN_INDEX = 8
+
 
 # 由于这个脚本专为gitlab使用
 # 且不属于归档流程范围内
@@ -55,6 +57,8 @@ def update_repository_variable(
         url=f"https://{gitlab_host}/api/v4/projects/{project_id}/variables/{target_variable_name}",
         json={"value": new_token},
     )
+    if response.is_error:
+        print(f"Status: {response.status_code}, Body: {response.text}")
     response.raise_for_status()
     print(Log.update_repo_variable_success.format(variable_name=target_variable_name))
 
@@ -67,6 +71,9 @@ def main():
         load_dotenv()
 
     old_token = must_get_env(Env.TOKEN)
+    print(
+        f'读取到的旧token (len={len(old_token)}): "{old_token[:PART_OF_SHOW_TOKEN_INDEX]}{(len(old_token) - PART_OF_SHOW_TOKEN_INDEX) * "*"}"'
+    )
     gitlab_host = must_get_env(Env.GITLAB_HOST)
     project_id = must_get_env(Env.PROJECT_ID)
     token_ttl_days = must_get_env(Env.TOKEN_TTL_DAYS, int)
