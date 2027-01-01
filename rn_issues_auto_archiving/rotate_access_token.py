@@ -71,7 +71,7 @@ def create_http_header(token: str) -> dict[str, str]:
 
 
 @retry_on_error(
-    max_retries=1,
+    max_retries=3,
     exceptions=(httpx.ConnectError, httpx.ConnectTimeout),
 )
 def rotate_token(old_token: str, gitlab_host: str, token_ttl_days: int) -> str:
@@ -83,10 +83,14 @@ def rotate_token(old_token: str, gitlab_host: str, token_ttl_days: int) -> str:
         headers=create_http_header(old_token),
         url=f"https://{gitlab_host}/api/v4/personal_access_tokens/self/rotate",
         params={
-            "expires_at": (datetime.now() + timedelta(days=token_ttl_days)).isoformat()
+            "expires_at": (datetime.now() + timedelta(days=token_ttl_days)).strftime(
+                "%Y-%m-%d"
+            )
         },
-        timeout=httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=10.0),
+        timeout=httpx.Timeout(connect=10.0, read=60.0, write=10.0, pool=10.0),
     )
+    if response.is_error:
+        print(f"Status: {response.status_code}, Body: {response.text}")
     response.raise_for_status()
     new_token: str = response.json()["token"]
 
@@ -96,7 +100,7 @@ def rotate_token(old_token: str, gitlab_host: str, token_ttl_days: int) -> str:
 
 
 @retry_on_error(
-    max_retries=2,
+    max_retries=5,
     exceptions=(httpx.ConnectError, httpx.TimeoutException),
 )
 def update_repository_variable(
@@ -110,7 +114,7 @@ def update_repository_variable(
         headers=create_http_header(new_token),
         url=f"https://{gitlab_host}/api/v4/projects/{project_id}/variables/{target_variable_name}",
         json={"value": new_token},
-        timeout=httpx.Timeout(10.0, read=30.0),
+        timeout=httpx.Timeout(10.0, read=60.0),
     )
     if response.is_error:
         print(f"Status: {response.status_code}, Body: {response.text}")
