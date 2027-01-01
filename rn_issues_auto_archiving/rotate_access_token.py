@@ -1,3 +1,7 @@
+import time
+import functools
+from typing import ParamSpec, TypeVar
+from collections.abc import Callable
 from datetime import datetime, timedelta
 
 import httpx
@@ -19,12 +23,57 @@ class Log:
     non_platform_action_env = """未检测到流水线环境，将读取".env"文件"""
 
 
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def retry_on_error(
+    max_retries: int = 3,
+    base_delay: float = 1.0,
+    exceptions: tuple[type[Exception], ...] = (
+        httpx.ConnectError,
+        httpx.TimeoutException,
+    ),
+) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """指数退避重试装饰器（默认不捕获 HTTPStatusError）。"""
+
+    def decorator(func: Callable[P, R]) -> Callable[P, R]:
+        func_name = getattr(func, "__name__", repr(func))
+
+        @functools.wraps(func)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            for attempt in range(1, max_retries + 1):
+                try:
+                    return func(*args, **kwargs)
+                except exceptions as exc:
+                    if attempt == max_retries:
+                        print(
+                            f"[{func_name}] 已达到最大重试次数 ({max_retries})，放弃重试。"
+                        )
+                        raise
+                    wait_seconds = base_delay * (2 ** (attempt - 1))
+                    print(
+                        f"[{func_name}] 第 {attempt} 次失败 ({exc})，"
+                        f"将在 {wait_seconds:.1f} 秒后重试..."
+                    )
+                    time.sleep(wait_seconds)
+            raise RuntimeError("Unreachable")
+
+        return wrapper
+
+    return decorator
+
+
 def create_http_header(token: str) -> dict[str, str]:
     """所需http header结构详见：
     https://docs.gitlab.com/ee/api/rest/index.html#request-payload"""
     return {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
 
 
+@retry_on_error(
+    max_retries=1,
+    exceptions=(httpx.ConnectError, httpx.ConnectTimeout),
+)
 def rotate_token(old_token: str, gitlab_host: str, token_ttl_days: int) -> str:
     """rotate personal token 自身的文档：
     https://docs.gitlab.com/ee/api/personal_access_tokens.html#using-a-request-header-1
@@ -36,6 +85,7 @@ def rotate_token(old_token: str, gitlab_host: str, token_ttl_days: int) -> str:
         params={
             "expires_at": (datetime.now() + timedelta(days=token_ttl_days)).isoformat()
         },
+        timeout=httpx.Timeout(connect=10.0, read=30.0, write=10.0, pool=10.0),
     )
     response.raise_for_status()
     new_token: str = response.json()["token"]
@@ -45,6 +95,10 @@ def rotate_token(old_token: str, gitlab_host: str, token_ttl_days: int) -> str:
     return new_token
 
 
+@retry_on_error(
+    max_retries=2,
+    exceptions=(httpx.ConnectError, httpx.TimeoutException),
+)
 def update_repository_variable(
     new_token: str, gitlab_host: str, project_id: str, target_variable_name: str
 ) -> None:
@@ -56,6 +110,7 @@ def update_repository_variable(
         headers=create_http_header(new_token),
         url=f"https://{gitlab_host}/api/v4/projects/{project_id}/variables/{target_variable_name}",
         json={"value": new_token},
+        timeout=httpx.Timeout(10.0, read=30.0),
     )
     if response.is_error:
         print(f"Status: {response.status_code}, Body: {response.text}")
